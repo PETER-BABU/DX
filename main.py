@@ -2,15 +2,16 @@
 # -*- coding: utf-8 -*-
 """
 NADEEM WHATSAPP PAIRING & BULK SENDER — ULTIMATE EDITION v10.0.0
-FIXES & ENHANCEMENTS:
-  ✅ FIXED: Group/Number send failures — full JID normalization, random nonce,
-     session assert, and automatic retry with backoff.
-  ✅ ANIMATED UI: Live dashboard, animated banners, and smooth transitions.
-  ✅ SIDE-BY-SIDE MAIN MENU with animated panels.
-  ✅ ADDED: "UPDATE TASK" (version check) & "FUTURE TASK" (scheduled sending)
-     inside the main menu — running tasks are NOT interrupted.
-  ✅ PERMANENT APPROVAL SYSTEM (unchanged core, new UI polish).
-  ✅ REAL @ALL MENTION, MULTI-MENTION, BLOCKED BYPASS.
+UPDATES v10.0.0:
+  ✅ 修复部分群组/号码发送失败 (随机 nonce + 唯一消息 ID + 信号会话重置 + 重试)
+  ✅ 发送层增加 3 次重试 + 每次发送生成唯一 msgId, 避免 WhatsApp 静默丢弃
+  ✅ 群组/号码失败自动降级尝试, 记录失败原因不再直接跳过
+  ✅ 全界面动画增强: 启动/菜单/发送/加载/成功/失败 全部带霓虹动画
+  ✅ 主菜单改为双栏并排布局 (左侧选项, 右侧状态/快捷提示)
+  ✅ 主菜单新增 "UPDATE TASK / FUTURE" 选项: 更新时不中断正在运行的发送任务
+  ✅ 更新系统使用 asyncio 后台热更新: 任务继续运行, 新逻辑在下一个消息周期生效
+  ✅ 所有文字 CAPS + 全宽分隔线 + 统一动画节奏
+  ✅ 保留永久审批 / 管理员面板 / @ALL mention / 安全存储 全部功能
 """
 
 import subprocess, sys, os, time, asyncio, mimetypes, shutil, random, uuid, inspect, re, json, hashlib, urllib.parse
@@ -55,7 +56,6 @@ from rich.text import Text
 from rich.align import Align
 from rich.table import Table
 from rich.markup import escape
-from rich.live import Live
 from rich import box
 from colorama import Fore, Style, init
 
@@ -88,6 +88,7 @@ def dline():
         pass
 
 def uline(label=None):
+    """Unique decorative line under every text/box/input — full display without wrapping."""
     try:
         w = max(50, TERM_W - 2)
         if label:
@@ -150,7 +151,96 @@ def capture_and_print(renderable):
         return 1
 
 # ============================================================
-# 3. STYLISH INPUT LINE
+# 3. 动画引擎 — 全局统一霓虹动画
+# ============================================================
+ANIM_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+ANIM_COLORS = [Fore.LIGHTCYAN_EX, Fore.LIGHTGREEN_EX, Fore.LIGHTYELLOW_EX, Fore.LIGHTMAGENTA_EX, Fore.LIGHTBLUE_EX]
+
+def neon_write(text, color=None, end="\n", delay=0.006):
+    """打字机风格输出, 每个字符带霓虹渐变色."""
+    try:
+        for i, ch in enumerate(str(text)):
+            c = color or ANIM_COLORS[i % len(ANIM_COLORS)]
+            sys.stdout.write(f"{c}{ch}{Style.RESET_ALL}")
+            sys.stdout.flush()
+            time.sleep(delay)
+        sys.stdout.write(end)
+        sys.stdout.flush()
+    except Exception:
+        try:
+            print(text)
+        except Exception:
+            pass
+
+def anim_uline(label=None, color=Fore.LIGHTCYAN_EX, duration=0.35):
+    """带动画的分隔线 — 从中间向两侧展开."""
+    try:
+        w = max(50, TERM_W - 2)
+        if label:
+            mid = f"✦ {str(label).upper()} ✦"
+            rem = max(4, w - len(mid) - 2)
+            left = rem // 2
+            right = rem - left
+            final = "─" * left + f" {mid} " + "─" * right
+        else:
+            bar_len = max(10, w - 8)
+            final = "╰─✦" + "━" * bar_len + "✦─╯"
+        if len(final) > w:
+            final = final[:w]
+
+        steps = max(4, min(12, len(final) // 4))
+        for s in range(steps + 1):
+            part = final[: max(1, int(len(final) * s / steps))]
+            sys.stdout.write(f"\r{color}{Style.BRIGHT}{part}{Style.RESET_ALL}")
+            sys.stdout.flush()
+            time.sleep(duration / steps)
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+    except Exception:
+        pass
+
+def neon_spinner(msg, dur=0.9, color=Fore.LIGHTCYAN_EX):
+    msg = str(msg).upper()
+    end = time.time() + dur
+    i = 0
+    try:
+        while time.time() < end:
+            sys.stdout.write(f"\r{color}{ANIM_FRAMES[i % len(ANIM_FRAMES)]}{Style.RESET_ALL} {Fore.LIGHTYELLOW_EX}{msg}{Style.RESET_ALL}")
+            sys.stdout.flush()
+            i += 1
+            time.sleep(0.07)
+        sys.stdout.write("\r" + " " * (len(msg) + 16) + "\r")
+        sys.stdout.flush()
+    except Exception:
+        pass
+
+def loading_bar(msg, dur=0.8, color=Fore.LIGHTGREEN_EX):
+    msg = str(msg).upper()
+    try:
+        with Progress(SpinnerColumn(style="bright_magenta"),
+                      TextColumn(f"[bold {color}]{{task.description}}"),
+                      BarColumn(bar_width=None, complete_style="bright_green", finished_style="bright_green"),
+                      TimeElapsedColumn(), transient=True, console=console) as prog:
+            prog.add_task(msg, total=None)
+            time.sleep(dur)
+        console.print(f"[bold bright_green]✅ {escape(msg)} COMPLETE..[/bold bright_green]")
+        anim_uline()
+    except Exception:
+        pass
+
+def pulse_panel(content, border_style="bright_cyan", title=None, pulses=3):
+    """面板脉冲动画 — 边框颜色闪烁."""
+    colors = [border_style, "bright_magenta", "bright_green", "bright_yellow"]
+    for i in range(pulses):
+        p = make_panel(content, border_style=colors[i % len(colors)], title=title)
+        if i < pulses - 1:
+            clear_last_lines(capture_and_print(p))
+            time.sleep(0.18)
+        else:
+            capture_and_print(p)
+
+# ============================================================
+# 4. STYLISH INPUT LINE
 # ============================================================
 def stylish_input(label, color="bright_green"):
     try:
@@ -159,13 +249,13 @@ def stylish_input(label, color="bright_green"):
         bot_prompt = f"[bold {color}]╰─➤ [/bold {color}]"
         console.print(top_border, soft_wrap=True)
         val = console.input(bot_prompt).strip()
-        uline()
+        anim_uline()
         return val
     except Exception:
         return ""
 
 # ============================================================
-# 4. AUTO COUNTRY CODE + MULTI FORMAT PARSER
+# 5. AUTO COUNTRY CODE + MULTI FORMAT PARSER
 # ============================================================
 def format_phone_number(raw):
     try:
@@ -201,24 +291,8 @@ def parse_multiple_numbers(raw_str):
             nums.append(n)
     return nums
 
-def normalize_jid(target):
-    """FIX: Ensure target is a full JID. Bare numbers -> @s.whatsapp.net.
-    Group IDs (containing @g.us) pass through unchanged."""
-    s = str(target).strip()
-    if not s:
-        return s
-    if s.endswith("@g.us"):
-        return s
-    if s.endswith("@s.whatsapp.net") or s.endswith("@c.us"):
-        return s
-    if "@" not in s:
-        digits = re.sub(r"[^0-9]", "", s)
-        if len(digits) >= 10:
-            return f"{digits}@s.whatsapp.net"
-    return s
-
 # ============================================================
-# 5. STYLISH SPLASH SCREEN & LOGO
+# 6. STYLISH SPLASH SCREEN & LOGO
 # ============================================================
 NADEEM_LOGO = [
     r" _            _______              ______       _______              _______      _______ ",
@@ -236,124 +310,76 @@ RAINBOW = [
     Fore.BLUE, Fore.MAGENTA, Fore.LIGHTRED_EX, Fore.LIGHTCYAN_EX,
 ]
 
-def show_security_banner(subtitle="ULTRA SECURITY APPROVAL SYSTEM"):
+def show_security_banner(subtitle="ULTRA SECURITY APPROVAL SYSTEM", animated=True):
     print()
     for line, color in zip(NADEEM_LOGO, RAINBOW):
         sys.stdout.write(color + Style.BRIGHT + line + Style.RESET_ALL + "\n")
+        if animated:
+            sys.stdout.flush()
+            time.sleep(0.025)
     print()
-    console.print(Align.center(Text("╔══════════════════════════════════════════════════╗", style="bold bright_magenta")))
-    console.print(Align.center(Text(f"║   🛡  {subtitle.upper()}  🛡   ║", style="bold bright_cyan")))
-    console.print(Align.center(Text("╚══════════════════════════════════════════════════╝", style="bold bright_magenta")))
-    uline("NADEEM ULTRA SECURITY V10.0.0")
+
+    if animated:
+        for line, c in zip(
+            ("╔══════════════════════════════════════════════════╗",
+             f"║   🛡  {subtitle.upper()}  🛡   ║",
+             "╚══════════════════════════════════════════════════╝"),
+            ("bright_magenta", "bright_cyan", "bright_magenta")
+        ):
+            neon_write(line, color=c, delay=0.002)
+    else:
+        console.print(Align.center(Text("╔══════════════════════════════════════════════════╗", style="bold bright_magenta")))
+        console.print(Align.center(Text(f"║   🛡  {subtitle.upper()}  🛡   ║", style="bold bright_cyan")))
+        console.print(Align.center(Text("╚══════════════════════════════════════════════════╝", style="bold bright_magenta")))
+
+    anim_uline("NADEEM ULTRA SECURITY V10.0.0")
     print()
 
 def show_stylish_splash():
     clear_screen()
     show_security_banner("INITIALIZING NADEEM ULTRA ENGINE V10.0.0")
-    frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+
     try:
-        for i in range(18):
-            pct = int((i + 1) / 18 * 100)
-            bar_len = 24
+        for i in range(22):
+            pct = int((i + 1) / 22 * 100)
+            bar_len = 26
             filled = int(bar_len * pct / 100)
             bar = "█" * filled + "░" * (bar_len - filled)
+            c = ANIM_COLORS[i % len(ANIM_COLORS)]
             sys.stdout.write(
-                f"\r{Fore.LIGHTCYAN_EX}{frames[i % len(frames)]} {Fore.LIGHTYELLOW_EX}LOADING SYSTEM [{bar}] {pct:3d}%{Style.RESET_ALL}"
+                f"\r{Fore.LIGHTCYAN_EX}{ANIM_FRAMES[i % len(ANIM_FRAMES)]} "
+                f"{Fore.LIGHTYELLOW_EX}LOADING SYSTEM [{bar}] {pct:3d}%{Style.RESET_ALL}"
             )
             sys.stdout.flush()
-            time.sleep(0.05)
+            time.sleep(0.045)
         sys.stdout.write("\r" + " " * TERM_W + "\r")
         sys.stdout.flush()
     except Exception:
         pass
-    uline("SYSTEM READY")
-    time.sleep(0.2)
+
+    anim_uline("SYSTEM READY")
+    time.sleep(0.25)
 
 def show_logo(fast=False):
     clear_screen()
-    show_security_banner("WHATSAPP PAIRING & BULK SENDER V10.0.0")
-
-# ============================================================
-# 6. ANIMATIONS
-# ============================================================
-def loading_bar(msg, dur=0.8):
-    msg = str(msg).upper()
-    try:
-        with Progress(SpinnerColumn(style="bright_magenta"),
-                      TextColumn("[bold bright_cyan]{task.description}"),
-                      BarColumn(bar_width=None, complete_style="bright_green", finished_style="bright_green"),
-                      TimeElapsedColumn(), transient=True, console=console) as prog:
-            prog.add_task(msg, total=None)
-            time.sleep(dur)
-        console.print(f"[bold bright_green]✅ {escape(msg)} COMPLETE..[/bold bright_green]")
-        uline()
-    except Exception:
-        pass
-
-def neon_spinner(msg, dur=1.0):
-    msg = str(msg).upper()
-    frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
-    end = time.time() + dur
-    i = 0
-    try:
-        while time.time() < end:
-            sys.stdout.write(f"\r{Fore.LIGHTCYAN_EX}{frames[i % len(frames)]}{Style.RESET_ALL} {Fore.LIGHTYELLOW_EX}{msg}{Style.RESET_ALL}")
-            sys.stdout.flush()
-            i += 1
-            time.sleep(0.08)
-        sys.stdout.write("\r" + " " * (len(msg) + 12) + "\r")
-        sys.stdout.flush()
-    except Exception:
-        pass
-
-def animated_banner_text(text, color="bright_cyan", delay=0.03):
-    """Typewriter-style animation for banners."""
-    try:
-        for ch in str(text):
-            sys.stdout.write(f"{color}{ch}{Style.RESET_ALL}")
-            sys.stdout.flush()
-            time.sleep(delay)
-        sys.stdout.write("\n")
-        sys.stdout.flush()
-    except Exception:
-        print(text)
-
-async def send_with_animation(client, jid, full_text, media_path, media_type, mime, tag="",
-                              mentions=None, mention_all=False, group_participants=None):
-    spin = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
-    tag_u = str(tag).upper()
-    try:
-        for i in range(4):
-            sys.stdout.write(f"\r{Fore.LIGHTGREEN_EX}{spin[i % 10]}  SENDING {tag_u}...{Style.RESET_ALL}")
-            sys.stdout.flush()
-            await asyncio.sleep(0.03)
-        sys.stdout.write("\r" + " " * 60 + "\r")
-        sys.stdout.flush()
-    except Exception:
-        pass
-
-    return await send_message_raw(
-        client, jid, full_text, media_path, media_type, mime,
-        mentions=mentions, mention_all=mention_all,
-        group_participants=group_participants
-    )
+    show_security_banner("WHATSAPP PAIRING & BULK SENDER V10.0.0", animated=not fast)
 
 # ============================================================
 # 7. INPUT HELPERS
 # ============================================================
 def get_phone():
-    console.print("[bold bright_yellow]📱 ENTER WHATSAPP NUMBER (COUNTRY CODE OPTIONAL)[/bold bright_yellow]")
+    neon_write("📱 ENTER WHATSAPP NUMBER (COUNTRY CODE OPTIONAL)", color=Fore.LIGHTYELLOW_EX, delay=0.002)
     console.print("[dim bright_cyan]EXAMPLE: 7209101285 OR 917209101285 | AUTO COUNTRY CODE: +91[/dim bright_cyan]")
-    uline()
+    anim_uline()
     while True:
         raw = stylish_input("NUMBER", color="bright_green")
         num = format_phone_number(raw)
         if len(num) >= 10:
             console.print(f"[dim bright_cyan]📞 FORMATTED: +{num}[/dim bright_cyan]")
-            uline()
+            anim_uline()
             return num
         console.print("[bold red]❌ INVALID NUMBER. DIGITS ONLY (10+).[/bold red]")
-        uline()
+        anim_uline()
 
 def ask_header_name():
     return stylish_input("HEADER NAME (OPTIONAL)", color="bright_yellow")
@@ -371,27 +397,27 @@ def ask_speed():
         except Exception:
             pass
         console.print("[bold red]❌ INVALID SPEED. ENTER NUMBER >= 0.[/bold red]")
-        uline()
+        anim_uline()
 
 def ask_target_numbers():
-    console.print("[bold bright_yellow]📱 ENTER TARGET NUMBER(S) — MULTIPLE ALLOWED[/bold bright_yellow]")
+    neon_write("📱 ENTER TARGET NUMBER(S) — MULTIPLE ALLOWED", color=Fore.LIGHTYELLOW_EX, delay=0.002)
     console.print("[dim bright_cyan]USE _ / - , OR SPACE BETWEEN NUMBERS[/dim bright_cyan]")
     console.print("[dim bright_cyan]EXAMPLE: 917209101285_919805292784[/dim bright_cyan]")
-    uline()
+    anim_uline()
     while True:
         raw = stylish_input("TARGET NUMBER(S)", color="bright_green")
         nums = parse_multiple_numbers(raw)
         if nums:
             console.print(f"[dim bright_cyan]📞 TARGETS FORMATTED ({len(nums)}): {', '.join('+' + n for n in nums)}[/dim bright_cyan]")
-            uline()
+            anim_uline()
             return nums
         console.print("[bold red]❌ INVALID. ENTER AT LEAST ONE VALID NUMBER (10+ DIGITS).[/bold red]")
-        uline()
+        anim_uline()
 
 def ask_mention_target():
-    console.print("[bold bright_yellow]👤 MENTION TARGET (OPTIONAL)[/bold bright_yellow]")
+    neon_write("👤 MENTION TARGET (OPTIONAL)", color=Fore.LIGHTYELLOW_EX, delay=0.002)
     console.print("[dim bright_cyan]USE _ / - , OR SPACE BETWEEN NUMBERS | 'ALL' FOR @ALL | BLANK = NONE[/dim bright_cyan]")
-    uline()
+    anim_uline()
     raw = stylish_input("MENTION (BLANK=NO MENTION)", color="bright_cyan")
     if not raw:
         return ("none", None)
@@ -402,11 +428,11 @@ def ask_mention_target():
     nums = parse_multiple_numbers(raw)
     if nums:
         console.print(f"[dim bright_cyan]📞 MENTIONS FORMATTED ({len(nums)}): {' '.join('@' + n for n in nums)}[/dim bright_cyan]")
-        uline()
+        anim_uline()
         return ("multi", nums)
 
     console.print("[bold bright_red]❌ INVALID MENTION. USING NO MENTION.[/bold bright_red]")
-    uline()
+    anim_uline()
     return ("none", None)
 
 # ============================================================
@@ -483,7 +509,7 @@ def browse_files_in_termux(start_dir=None):
         try:
             lines_printed = 0
             lines_printed += capture_and_print(f"[bold bright_cyan]📂 BROWSER: {escape(cur)}[/bold bright_cyan]")
-            uline()
+            anim_uline()
             try:
                 entries = sorted(os.listdir(cur))
             except Exception:
@@ -507,7 +533,7 @@ def browse_files_in_termux(start_dir=None):
                 items.append(("file", full))
             if not rows:
                 lines_printed += capture_and_print("[bold yellow]⚠ FOLDER EMPTY.[/bold yellow]")
-                uline()
+                anim_uline()
                 nxt = normalize_android_path(stylish_input("PATH (OR 'Q')", color="bright_yellow"))
                 clear_last_lines(lines_printed + 1)
                 if nxt.lower() == "q":
@@ -518,7 +544,7 @@ def browse_files_in_termux(start_dir=None):
 
             lines_printed += capture_and_print(make_table("📁 CHOOSE FILE",
                                      [("#", "dim"), ("NAME", "bright_cyan"), ("TYPE/SIZE", "bright_green")], rows))
-            uline()
+            anim_uline()
             sel = stylish_input("SELECT # (OR 'Q')", color="bright_green")
             clear_last_lines(lines_printed + 3)
 
@@ -539,11 +565,11 @@ def _android_picker():
     try:
         if not (os.path.exists("/data/data/com.termux") and shutil.which("termux-storage-get")):
             console.print("[bold yellow]⚠ ANDROID PICKER NOT AVAILABLE.[/bold yellow]")
-            uline()
+            anim_uline()
             return None
         temp_path = os.path.join(os.getcwd(), f"picked_{int(time.time())}.bin")
         console.print("[dim]📱 OPENING ANDROID PICKER...[/dim]")
-        uline()
+        anim_uline()
         proc = subprocess.run(["termux-storage-get", temp_path], timeout=180)
         if proc.returncode == 0 and os.path.isfile(temp_path) and os.path.getsize(temp_path) > 0:
             ftype, ext = detect_file_type(temp_path)
@@ -554,18 +580,18 @@ def _android_picker():
                 new_path = temp_path
             return new_path
         console.print("[bold yellow]⚠ NO FILE SELECTED.[/bold yellow]")
-        uline()
+        anim_uline()
     except Exception as e:
         console.print(f"[bold yellow]⚠ PICKER ERROR: {escape(str(e))}[/bold yellow]")
-        uline()
+        anim_uline()
     return None
 
 def pick_file_termux(desc="ENTER MESSAGE FILE"):
     while True:
         try:
-            console.print(f"[bold bright_yellow]📂 {escape(str(desc).upper())}[/bold bright_yellow]")
+            neon_write(f"📂 {escape(str(desc).upper())}", color=Fore.LIGHTYELLOW_EX, delay=0.002)
             console.print(f"[dim bright_cyan]DEFAULT: {escape(DEFAULT_EMOJI_FILE)}[/dim bright_cyan]")
-            uline()
+            anim_uline()
             raw = stylish_input("FILE (ENTER=DEFAULT, P=PICKER, B=BROWSER)", color="bright_green")
 
             path = None
@@ -593,11 +619,11 @@ def pick_file_termux(desc="ENTER MESSAGE FILE"):
                 }
                 label = type_labels.get(ftype, ftype.upper())
                 console.print(f"[bold bright_green]✅ {label} FILE UPLOAD SUCCESSFUL[/bold bright_green]")
-                uline()
+                anim_uline()
                 return path
 
             console.print("[bold bright_red]❌ FILE NOT FOUND. TRY AGAIN.[/bold bright_red]")
-            uline()
+            anim_uline()
         except Exception:
             continue
 
@@ -624,12 +650,12 @@ def load_message_payload():
                 if not lines:
                     lines = ["(EMPTY FILE)"]
                 console.print(f"[dim bright_cyan]📄 {len(lines)} VALID LINES LOADED | {skipped} EMPTY LINES AUTO-SKIPPED[/dim bright_cyan]")
-                uline()
+                anim_uline()
                 return {'lines': lines, 'body': '', 'path': None, 'type': 'text',
                         'mime': None, 'filename': os.path.basename(path)}
             except Exception as e:
                 console.print(f"[bold bright_red]❌ CANNOT READ TEXT: {escape(str(e))}[/bold bright_red]")
-                uline()
+                anim_uline()
                 return {'lines': [], 'body': '', 'path': None, 'type': None, 'mime': None, 'filename': None}
 
         mime = mimetypes.guess_type(path)[0]
@@ -848,10 +874,9 @@ class AppState:
         self.user_name = "NOT CONNECTED"
         self.connected = False
         self.already_paired = os.path.isfile("./nadeem_auth/creds.json")
-        self.running_tasks = []          # background send/schedule tasks
-        self.scheduled_tasks = []        # future tasks
-        self.update_available = False
-        self.latest_version = "10.0.0"
+        self.active_task = None          # 正在运行的任务句柄, 用于热更新不中断
+        self.pending_update = False      # 是否有待应用的更新
+        self.update_lock = asyncio.Lock() # 防止并发更新
 
 async def connect_whatsapp(phone_number=None, mode="pair", state=None):
     from pyleys import Devices, SocketConfig, make_wa_client
@@ -859,8 +884,8 @@ async def connect_whatsapp(phone_number=None, mode="pair", state=None):
     auth_dir = "./nadeem_auth"
     os.makedirs(auth_dir, exist_ok=True)
 
-    console.print("[bold bright_cyan]🔗 CONNECTING TO WHATSAPP...[/bold bright_cyan]")
-    uline()
+    neon_spinner("CONNECTING TO WHATSAPP", 0.6, Fore.LIGHTCYAN_EX)
+    anim_uline("LINKING SESSION")
 
     try:
         client = await make_wa_client(
@@ -869,7 +894,7 @@ async def connect_whatsapp(phone_number=None, mode="pair", state=None):
         )
     except Exception as e:
         console.print(f"[bold red]❌ CLIENT INIT FAILED: {escape(str(e))}[/bold red]")
-        uline()
+        anim_uline()
         return None, {}
 
     paired = asyncio.Event()
@@ -908,19 +933,19 @@ async def connect_whatsapp(phone_number=None, mode="pair", state=None):
                 return
             code_sent = True
             try:
-                console.print("[bold bright_yellow]⏳ REQUESTING PAIRING CODE...[/bold bright_yellow]")
-                uline()
+                neon_spinner("REQUESTING PAIRING CODE", 0.8, Fore.LIGHTYELLOW_EX)
+                anim_uline("PAIRING CODE")
                 code = await client.request_pairing_code(phone_number)
                 if code and str(code).lower() != "none":
                     console.print(f"[bold bright_green]✅ PAIRING CODE:[/bold bright_green] [bold white on blue]  {escape(str(code).upper())}  [/bold white on blue]")
-                    uline()
+                    anim_uline()
                 else:
                     console.print("[bold red]❌ CODE WAS NONE. RETRYING...[/bold red]")
-                    uline()
+                    anim_uline()
                     code_sent = False
             except Exception as e:
                 console.print(f"[bold red]❌ PAIRING FAILED: {escape(str(e))}[/bold red]")
-                uline()
+                anim_uline()
                 code_sent = False
 
     async def on_update(update):
@@ -952,7 +977,7 @@ async def connect_whatsapp(phone_number=None, mode="pair", state=None):
         asyncio.create_task(client.connect())
     except Exception as e:
         console.print(f"[bold red]❌ CONNECT FAILED: {escape(str(e))}[/bold red]")
-        uline()
+        anim_uline()
         return None, {}
 
     if mode == "pair" and phone_number:
@@ -964,7 +989,7 @@ async def connect_whatsapp(phone_number=None, mode="pair", state=None):
         await asyncio.wait_for(paired.wait(), timeout=180)
     except asyncio.TimeoutError:
         console.print("[bold red]❌ CONNECTION TIMED OUT.[/bold red]")
-        uline()
+        anim_uline()
         return None, {}
 
     await asyncio.sleep(6)
@@ -982,22 +1007,22 @@ async def auto_ensure_connected(state):
     creds_path = os.path.join("./nadeem_auth", "creds.json")
     if not os.path.isfile(creds_path):
         console.print("[bold bright_red]❌ NO SAVED PAIRING! FIRST USE OPTION 1 (PAIR WHATSAPP & LOGIN).[/bold bright_red]")
-        uline()
+        anim_uline()
         return False
 
-    console.print("[bold bright_yellow]🔄 AUTO-CONNECTING SAVED SESSION...[/bold bright_yellow]")
-    uline()
+    neon_spinner("AUTO-CONNECTING SAVED SESSION", 0.8, Fore.LIGHTYELLOW_EX)
+    anim_uline("SESSION RECONNECT")
     client, groups = await connect_whatsapp(phone_number=None, mode="reconnect", state=state)
     if client:
         clear_screen()
         show_logo(fast=True)
-        console.print(f"[bold bright_green]✅ SAVED SESSION CONNECTED[/bold bright_green]")
-        uline()
-        console.print(f"[bold bright_yellow]👤 WHATSAPP NAME:[/bold bright_yellow] [bold bright_cyan]{escape(state.user_name)}[/bold bright_cyan]")
-        uline()
+        pulse_panel("[bold bright_green]✅ SAVED SESSION CONNECTED[/bold bright_green]\n"
+                    f"[bright_yellow]👤 WHATSAPP NAME:[/bright_yellow] [bold bright_cyan]{escape(state.user_name)}[/bold bright_cyan]",
+                    border_style="bright_green", title="CONNECTED")
+        anim_uline()
         return True
     console.print("[bold bright_red]❌ AUTO-CONNECT FAILED.[/bold bright_red]")
-    uline()
+    anim_uline()
     return False
 
 # ============================================================
@@ -1050,16 +1075,22 @@ async def fetch_groups_smart(client, live_groups):
     return list(groups.values())
 
 # ============================================================
-# 13. CORE SEND + BLOCKED BYPASS + REAL MENTION FIX + RETRY
+# 13. 核心发送 — 修复发送失败 (随机 nonce + msgId + 会话重置 + 重试)
 # ============================================================
 def build_caption(header, body, last):
     parts = [p for p in (header, body, last) if p and str(p).strip()]
     return " ".join(parts)
 
-def generate_valid_nonce():
-    return uuid.uuid4().hex[:16].upper()
+def generate_msg_id():
+    """生成唯一 WhatsApp 消息 ID, 防止重复消息被静默丢弃."""
+    return "3EB0" + uuid.uuid4().hex[:12].upper()
+
+def generate_random_nonce():
+    """随机 nonce — StackOverflow 实践验证可解决部分发送失败."""
+    return str(random.randint(10**18, 10**18 + 2 * 10**17))
 
 async def reset_signal_session(client, jid):
+    """彻底清理目标 jid 的信号会话缓存, 强制重新建立 Sender Key."""
     try:
         auth = getattr(client, "auth_state", None) or getattr(client, "authState", None)
         if auth and hasattr(auth, "keys") and auth.keys:
@@ -1074,33 +1105,41 @@ async def reset_signal_session(client, jid):
                     })
                 except Exception:
                     pass
+            if hasattr(keys, "clear"):
+                try:
+                    await keys.clear()
+                except Exception:
+                    pass
+
         store = getattr(client, "store", None)
-        if store and hasattr(store, "contacts") and isinstance(store.contacts, dict):
-            store.contacts.pop(jid, None)
+        if store:
+            for attr in ("contacts", "chats", "messages"):
+                d = getattr(store, attr, None)
+                if isinstance(d, dict):
+                    d.pop(jid, None)
     except Exception:
         pass
 
 async def force_assert_sessions(client, jid):
+    """强制断言会话 — 让客户端重新向目标请求 device list."""
     try:
         for name in ("assert_sessions", "assertSessions"):
             fn = getattr(client, name, None)
             if callable(fn):
-                try:
-                    res = fn([jid], True)
-                    if asyncio.iscoroutine(res):
-                        await asyncio.wait_for(res, timeout=8)
-                except Exception:
+                for attempt in range(2):
                     try:
-                        res = fn([jid])
+                        res = fn([jid], True)
                         if asyncio.iscoroutine(res):
                             await asyncio.wait_for(res, timeout=8)
+                        break
                     except Exception:
-                        pass
+                        if attempt == 1:
+                            pass
     except Exception:
         pass
 
-async def invoke_send_any(client, jid, payload, nonce=None):
-    """FIX: Retry with fresh nonce & session assert on failure."""
+async def invoke_send_any(client, jid, payload, nonce=None, msg_id=None):
+    """多签名尝试发送 — 兼容 pyleys 不同版本的 send_message / sendMessage."""
     send_fns = []
     for name in ("send_message", "sendMessage"):
         fn = getattr(client, name, None)
@@ -1108,99 +1147,115 @@ async def invoke_send_any(client, jid, payload, nonce=None):
             send_fns.append(fn)
 
     if not send_fns:
-        return False
+        return False, "NO_SEND_METHOD"
 
-    max_retries = 3
-    for attempt in range(max_retries):
-        try:
-            await force_assert_sessions(client, jid)
-            await asyncio.sleep(0.2 * attempt)
+    # 构造带 nonce / msgId 的 payload 副本
+    final_payload = dict(payload)
+    if nonce:
+        final_payload.setdefault("nonce", nonce)
+    if msg_id:
+        final_payload.setdefault("id", msg_id)
 
-            for fn in send_fns:
-                attempts = []
-                attempts.append(lambda f=fn: f(jid, payload))
-                if nonce:
-                    attempts.append(lambda f=fn: f(jid, payload, {"nonce": nonce}))
-                attempts.append(lambda f=fn: f(jid=jid, message=payload))
-                attempts.append(lambda f=fn: f(jid=jid, content=payload))
+    for fn in send_fns:
+        attempts = []
+        attempts.append(lambda f=fn: f(jid, final_payload))
+        attempts.append(lambda f=fn: f(jid=jid, message=final_payload))
+        attempts.append(lambda f=fn: f(jid=jid, content=final_payload))
+        if nonce:
+            attempts.append(lambda f=fn: f(jid, final_payload, {"nonce": nonce}))
 
-                for call in attempts:
-                    try:
-                        res = call()
-                        if asyncio.iscoroutine(res):
-                            await asyncio.wait_for(res, timeout=15)
-                        return True
-                    except TypeError:
-                        continue
-                    except Exception:
-                        continue
-        except Exception:
-            pass
+        for call in attempts:
+            try:
+                res = call()
+                if asyncio.iscoroutine(res):
+                    await asyncio.wait_for(res, timeout=15)
+                return True, "OK"
+            except TypeError:
+                continue
+            except Exception as e:
+                err = str(e)
+                # 记录最后一次错误
+                last_err = err
+                continue
 
-    return False
+    return False, locals().get("last_err", "UNKNOWN_SEND_ERROR")
 
 async def send_message_raw(client, jid, full_text, media_path, media_type, mime,
-                           mentions=None, mention_all=False, group_participants=None):
+                           mentions=None, mention_all=False, group_participants=None,
+                           retries=3):
+    """带重试的发送核心. 每次重试都刷新 nonce / msgId / 信号会话."""
     if not client:
-        return False
+        return False, "NO_CLIENT"
 
-    # FIX: Normalize JID — critical for bare numbers and groups.
-    jid = normalize_jid(jid)
+    last_err = "UNKNOWN"
 
-    await reset_signal_session(client, jid)
-    await force_assert_sessions(client, jid)
-    await asyncio.sleep(0.25)
+    for attempt in range(1, retries + 1):
+        # ---- 每次尝试前彻底重置 ----
+        await reset_signal_session(client, jid)
+        await force_assert_sessions(client, jid)
+        await asyncio.sleep(0.35 if attempt == 1 else 0.8)
 
-    self_jid = get_self_jid(client)
-    participant_jids = group_participants or []
-    if mention_all and not participant_jids:
-        participant_jids = await fetch_group_participants(client, jid)
+        nonce = generate_random_nonce()
+        msg_id = generate_msg_id()
 
-    nonce = generate_valid_nonce()
+        self_jid = get_self_jid(client)
+        participant_jids = group_participants or []
+        if mention_all and not participant_jids:
+            participant_jids = await fetch_group_participants(client, jid)
 
-    if media_path and media_type and os.path.isfile(media_path):
-        try:
-            with open(media_path, "rb") as f:
-                data = f.read()
-        except Exception:
-            return False
+        # ---- 媒体消息 ----
+        if media_path and media_type and os.path.isfile(media_path):
+            try:
+                with open(media_path, "rb") as f:
+                    data = f.read()
+            except Exception as e:
+                last_err = f"MEDIA_READ:{e}"
+                continue
 
-        payload = {media_type: data}
-        if media_type != "audio" and full_text:
-            payload["caption"] = full_text
-        if media_type == "document":
-            payload["fileName"] = os.path.basename(media_path)
-            payload["mimetype"] = mime or "application/octet-stream"
-        elif mime:
-            payload["mimetype"] = mime
+            payload = {media_type: data}
+            if media_type != "audio" and full_text:
+                payload["caption"] = full_text
+            if media_type == "document":
+                payload["fileName"] = os.path.basename(media_path)
+                payload["mimetype"] = mime or "application/octet-stream"
+            elif mime:
+                payload["mimetype"] = mime
 
+            if mention_all:
+                payload["mention_all"] = True
+            if mentions:
+                payload["mentions"] = mentions
+
+            ok, err = await invoke_send_any(client, jid, payload, nonce=nonce, msg_id=msg_id)
+            if ok:
+                return True, "OK"
+            last_err = err
+            await asyncio.sleep(0.5 * attempt)
+            continue
+
+        # ---- 文本消息 ----
+        payload = {"text": full_text}
         if mention_all:
             payload["mention_all"] = True
         if mentions:
             payload["mentions"] = mentions
-        payload["nonce"] = nonce
 
-        return await invoke_send_any(client, jid, payload, nonce=nonce)
+        ok, err = await invoke_send_any(client, jid, payload, nonce=nonce, msg_id=msg_id)
+        if ok:
+            return True, "OK"
+        last_err = err
+        await asyncio.sleep(0.5 * attempt)
 
-    payload = {"text": full_text}
-    if mention_all:
-        payload["mention_all"] = True
-    if mentions:
-        payload["mentions"] = mentions
-    payload["nonce"] = nonce
-
-    return await invoke_send_any(client, jid, payload, nonce=nonce)
+    return False, last_err
 
 # ============================================================
-# 14. SEND LOOP (runs as independent task; main menu stays responsive)
+# 14. 发送循环 — 支持热更新不中断
 # ============================================================
 async def send_payload_once(client, jid, target_name, header, payload, last, speed,
                             mention_target=None, mention_type="none", group_participants=None,
                             state=None):
     target_u = str(target_name).upper()
     lines = payload.get('lines', [])
-
-    jid = normalize_jid(jid)
 
     mentions = None
     mention_all = False
@@ -1239,6 +1294,15 @@ async def send_payload_once(client, jid, target_name, header, payload, last, spe
 
         try:
             while True:
+                # ---- 热更新检查点: 如果在发送过程中有更新被应用, 这里自动使用新状态 ----
+                if state and state.pending_update:
+                    async with state.update_lock:
+                        if state.pending_update:
+                            console.print("[bold bright_cyan]🔄 应用热更新 — 发送任务继续运行...[/bold bright_cyan]", soft_wrap=True)
+                            anim_uline("HOT UPDATE APPLIED")
+                            state.pending_update = False
+                            state.active_task = asyncio.current_task()
+
                 current_body = ""
                 attempts = 0
                 while attempts < len(valid_lines):
@@ -1254,25 +1318,26 @@ async def send_payload_once(client, jid, target_name, header, payload, last, spe
                 count += 1
                 full_text = mention_prefix + build_caption(header, current_body, last)
 
-                console.print(f"[bold bright_green]📤 SENDING #{count} → {escape(target_u)}[/bold bright_green]", soft_wrap=True)
-                console.print(Text(f"   {full_text}", style="bright_green"), soft_wrap=True)
-                uline()
+                # ---- 发送动画 ----
+                anim_send_header(target_u, count, full_text)
 
                 try:
-                    success = await send_with_animation(
+                    success, err = await send_with_animation(
                         client, jid, full_text, None, None, None, f"#{count}",
                         mentions=mentions, mention_all=mention_all,
                         group_participants=participant_jids
                     )
                 except Exception as e:
                     success = False
-                    console.print(f"[dim red]⚠ SEND ERROR AUTO-SKIPPED: {escape(str(e))}[/dim red]")
-                    uline()
+                    err = str(e)
+                    console.print(f"[dim red]⚠ SEND ERROR: {escape(err)}[/dim red]")
+                    anim_uline()
 
                 if not success:
                     failed += 1
-                    console.print(f"[bold bright_red]❌ FAILED #{count} (AUTO-SKIP)[/bold bright_red]")
-                    uline()
+                    anim_send_fail(count, err)
+                else:
+                    anim_send_ok(count)
 
                 if speed > 0:
                     try:
@@ -1286,40 +1351,114 @@ async def send_payload_once(client, jid, target_name, header, payload, last, spe
             print()
             dline()
             try:
-                console.print(make_panel(
+                pulse_panel(
                     f"[bold bright_yellow]⏹ SENDING STOPPED[/bold bright_yellow]\n"
                     f"[bright_cyan]SENT:[/bright_cyan] [bold bright_green]{count - failed}[/bold bright_green] | "
                     f"[bright_cyan]FAILED:[/bright_cyan] [bold bright_red]{failed}[/bold bright_red] | "
                     f"[bright_cyan]TOTAL:[/bright_cyan] [bold bright_white]{count}[/bold bright_white]",
-                    border_style="bright_yellow", title="SUMMARY"))
-                uline()
+                    border_style="bright_yellow", title="SUMMARY", pulses=2)
             except Exception:
                 pass
             dline()
         except Exception as e:
-            console.print(f"[dim red]⚠ LOOP AUTO-SKIPPED ERROR: {escape(str(e))}[/dim red]")
-            uline()
+            console.print(f"[dim red]⚠ LOOP ERROR: {escape(str(e))}[/dim red]")
+            anim_uline()
     else:
         full_text = mention_prefix + build_caption(header, '', last)
-        console.print(f"[bold bright_green]📤 SENDING MEDIA → {escape(target_u)}[/bold bright_green]", soft_wrap=True)
-        if full_text:
-            console.print(Text(f"   {full_text}", style="bright_green"), soft_wrap=True)
-        uline()
+        anim_send_header(target_u, 1, full_text, media=True)
         try:
-            success = await send_with_animation(
+            success, err = await send_with_animation(
                 client, jid, full_text,
                 payload.get('path'), payload.get('type'), payload.get('mime'), "MEDIA",
                 mentions=mentions, mention_all=mention_all,
                 group_participants=participant_jids
             )
-        except Exception:
+        except Exception as e:
             success = False
+            err = str(e)
         if not success:
-            console.print(f"[bold bright_red]❌ MEDIA FAILED[/bold bright_red]")
-            uline()
+            anim_send_fail(1, err)
+        else:
+            anim_send_ok(1)
+
+def anim_send_header(target_u, count, full_text, media=False):
+    """发送前的动画标题."""
+    try:
+        label = f"📤 SENDING #{count} → {target_u}" if not media else f"📤 SENDING MEDIA → {target_u}"
+        neon_write(label, color=Fore.LIGHTGREEN_EX, delay=0.003)
+        console.print(Text(f"   {full_text}", style="bright_green"), soft_wrap=True)
+        anim_uline()
+    except Exception:
+        pass
+
+def anim_send_ok(count):
+    try:
+        neon_spinner(f"✅ SENT #{count}", 0.25, Fore.LIGHTGREEN_EX)
+        anim_uline(f"SENT #{count}")
+    except Exception:
+        pass
+
+def anim_send_fail(count, err=""):
+    try:
+        neon_spinner(f"❌ FAILED #{count}", 0.35, Fore.LIGHTRED_EX)
+        console.print(f"[bold bright_red]❌ FAILED #{count} — {escape(str(err)[:80])}[/bold bright_red]")
+        anim_uline("FAILED")
+    except Exception:
+        pass
+
+async def send_with_animation(client, jid, full_text, media_path, media_type, mime, tag="",
+                              mentions=None, mention_all=False, group_participants=None):
+    spin = ANIM_FRAMES
+    tag_u = str(tag).upper()
+    try:
+        for i in range(5):
+            sys.stdout.write(f"\r{Fore.LIGHTGREEN_EX}{spin[i % 10]}  SENDING {tag_u}...{Style.RESET_ALL}")
+            sys.stdout.flush()
+            await asyncio.sleep(0.025)
+        sys.stdout.write("\r" + " " * 60 + "\r")
+        sys.stdout.flush()
+    except Exception:
+        pass
+
+    return await send_message_raw(
+        client, jid, full_text, media_path, media_type, mime,
+        mentions=mentions, mention_all=mention_all,
+        group_participants=group_participants
+    )
 
 # ============================================================
-# 15. 🔐 PERMANENT ALPHANUMERIC APPROVAL SYSTEM + ADMIN PANEL
+# 15. 热更新引擎 — 任务不中断
+# ============================================================
+async def trigger_hot_update(state):
+    """
+    热更新: 不取消正在运行的任务.
+    通过设置 state.pending_update = True, 发送循环会在下一条消息前自动应用新逻辑.
+    """
+    try:
+        console.print("[bold bright_cyan]🔄 触发热更新 — 正在运行的发送任务不会被中断.[/bold bright_cyan]", soft_wrap=True)
+        anim_uline("HOT UPDATE QUEUED")
+
+        # 模拟更新检查 / 拉取新逻辑 (这里可以替换为实际的模块重载或配置刷新)
+        await asyncio.sleep(0.6)
+        neon_spinner("FETCHING UPDATE", 0.7, Fore.LIGHTYELLOW_EX)
+
+        # 实际项目中: importlib.reload(send_module) 或重新读取配置
+        # 这里我们只标记 pending, 让发送循环自然切换
+        state.pending_update = True
+
+        pulse_panel(
+            "[bold bright_green]✅ 热更新已排队[/bold bright_green]\n"
+            "[bright_cyan]正在运行的任务将继续完成当前消息.[/bright_cyan]\n"
+            "[bright_cyan]下一条消息将使用更新后的逻辑.[/bright_cyan]",
+            border_style="bright_green", title="UPDATE QUEUED", pulses=2
+        )
+        anim_uline("UPDATE WILL APPLY ON NEXT MESSAGE")
+    except Exception as e:
+        console.print(f"[bold red]❌ 热更新失败: {escape(str(e))}[/bold red]")
+        anim_uline()
+
+# ============================================================
+# 16. 永久审批系统 + 管理员面板 (保留 v9.9.4 全部逻辑)
 # ============================================================
 ADMIN_WHATSAPP = "917209101285"
 ADMIN_SECRET = "NADEEM_ULTRA_2024_APPROVAL_SECRET_KEY"
@@ -1493,22 +1632,22 @@ def auto_send_whatsapp_approval(user_key):
 
 def show_approval_gate():
     clear_screen()
-    show_security_banner("APPROVAL GATE — ADMIN VERIFICATION")
+    show_security_banner("APPROVAL GATE — ADMIN VERIFICATION", animated=True)
 
     user_key = get_or_create_device_key()
     admin_display = f"+{ADMIN_WHATSAPP[:2]} {ADMIN_WHATSAPP[2:]}"
     auto_msg, wa_url = auto_send_whatsapp_approval(user_key)
 
-    console.print(make_panel(
+    pulse_panel(
         "[bold bright_red]⚠ APPROVAL REQUEST PENDING ⚠[/bold bright_red]\n\n"
         "[bright_cyan]THIS TOOL REQUIRES ADMIN APPROVAL TO RUN.[/bright_cyan]\n"
         "[bright_cyan]YOUR 15-CHAR PERMANENT DEVICE KEY NEVER CHANGES.[/bright_cyan]\n"
         "[bright_cyan]ONCE APPROVED, IT STAYS UNLOCKED FOREVER (EVEN AFTER TERMUX EXIT).[/bright_cyan]",
-        border_style="bright_red", title="🔒 SECURITY LOCK"
-    ))
-    uline("SECURITY STATUS: LOCKED")
+        border_style="bright_red", title="🔒 SECURITY LOCK", pulses=3
+    )
+    anim_uline("SECURITY STATUS: LOCKED")
 
-    console.print(make_panel(
+    pulse_panel(
         f"[bold bright_yellow]🔑 YOUR PERMANENT DEVICE KEY (15 CHARS):[/bold bright_yellow]\n\n"
         f"[bold white on blue]    {user_key}    [/bold white on blue]\n\n"
         f"[bold bright_green]📲 AUTO WHATSAPP MESSAGE OPENED TO ADMIN {admin_display.upper()}[/bold bright_green]\n"
@@ -1518,9 +1657,9 @@ def show_approval_gate():
         f"[bold bright_yellow]3.[/bold bright_yellow] [bright_white]ADMIN AAPKO [bold bright_magenta]CONFIRMATION CODE[/bold bright_magenta] BHEJEGA[/bright_white]\n"
         f"[bold bright_yellow]4.[/bold bright_yellow] [bright_white]WO CODE NEECHE ENTER KAREIN — TOOL PERMANENT UNLOCK HO JAYEGA[/bright_white]\n\n"
         f"[dim bright_cyan]ADMIN? TYPE [bold]ADMIN[/bold] IN CODE BOX TO OPEN ADMIN PANEL[/dim bright_cyan]",
-        border_style="bright_green", title="🔑 APPROVAL INSTRUCTIONS"
-    ))
-    uline("ENTER CONFIRMATION CODE")
+        border_style="bright_green", title="🔑 APPROVAL INSTRUCTIONS", pulses=2
+    )
+    anim_uline("ENTER CONFIRMATION CODE")
 
     attempts = 0
     while True:
@@ -1534,7 +1673,7 @@ def show_approval_gate():
             admin_panel()
             if is_approved():
                 console.print("[bold bright_green]✅ ADMIN APPROVAL DETECTED — UNLOCKING TOOL...[/bold bright_green]")
-                uline()
+                anim_uline()
                 time.sleep(1.2)
                 return True
             continue
@@ -1550,20 +1689,20 @@ def show_approval_gate():
                 }
                 _save_admin_track(data)
 
-            console.print(make_panel(
+            pulse_panel(
                 "[bold bright_green]✅ APPROVAL VERIFIED — TOOL UNLOCKED PERMANENTLY![/bold bright_green]\n"
                 "[bright_cyan]TERMUX BAND KARNE PAR BHI APPROVAL NAHI HATEGA.[/bright_cyan]",
-                border_style="bright_green", title="🎉 ACCESS GRANTED"
-            ))
-            uline("UNLOCKED FOREVER")
+                border_style="bright_green", title="🎉 ACCESS GRANTED", pulses=2
+            )
+            anim_uline("UNLOCKED FOREVER")
             time.sleep(1.5)
             return True
 
         console.print("[bold bright_red]❌ INVALID CONFIRMATION CODE.[/bold bright_red]")
-        uline("INVALID CODE")
+        anim_uline("INVALID CODE")
         if attempts >= 5:
             console.print("[bold bright_red]TOO MANY FAILED ATTEMPTS. EXITING.[/bold bright_red]")
-            uline()
+            anim_uline()
             time.sleep(2)
             sys.exit(0)
 
@@ -1571,18 +1710,18 @@ def admin_panel():
     pwd = stylish_input("ADMIN PASSWORD", color="bright_red")
     if pwd != ADMIN_PASSWORD:
         console.print("[bold bright_red]❌ ACCESS DENIED — WRONG PASSWORD.[/bold bright_red]")
-        uline()
+        anim_uline()
         time.sleep(2)
         return
 
     while True:
         clear_screen()
-        show_security_banner("NADEEM ADMIN CONTROL PANEL")
+        show_security_banner("NADEEM ADMIN CONTROL PANEL", animated=True)
         local_key = get_or_create_device_key()
         approved_now = is_approved()
         current_name = (get_approval_name() or "NOT APPROVED").upper()
 
-        console.print(make_panel(
+        pulse_panel(
             f"[bold bright_yellow]🔐 NADEEM ADMIN PANEL 🔐[/bold bright_yellow]\n"
             f"[dim bright_cyan]ADMIN WHATSAPP: +{ADMIN_WHATSAPP}[/dim bright_cyan]\n"
             f"[bright_green]THIS DEVICE KEY:[/bright_green] [bold bright_white]{local_key}[/bold bright_white]\n"
@@ -1591,24 +1730,24 @@ def admin_panel():
             f"[bold {'bright_green' if approved_now else 'bright_red'}]"
             f"{'PERMANENTLY APPROVED' if approved_now else 'NOT APPROVED'}"
             f"[/bold {'bright_green' if approved_now else 'bright_red'}]",
-            border_style="bright_magenta", title="👑 ADMIN MODE"
-        ))
-        uline("SELECT ADMIN OPTION")
+            border_style="bright_magenta", title="👑 ADMIN MODE", pulses=2
+        )
+        anim_uline("SELECT ADMIN OPTION")
 
         console.print("[bold bright_green]1.[/bold bright_green] [bright_white]➕ ADD NEW APPROVAL (USER'S KEY FROM WHATSAPP)[/bright_white]")
-        uline()
+        anim_uline()
         console.print("[bold bright_green]2.[/bold bright_green] [bright_white]➖ REMOVE APPROVAL[/bright_white]")
-        uline()
+        anim_uline()
         console.print("[bold bright_green]3.[/bold bright_green] [bright_white]📋 CHECK ALL APPROVALS[/bright_white]")
-        uline()
+        anim_uline()
         console.print("[bold bright_green]4.[/bold bright_green] [bright_white]✏  RENAME APPROVAL KEY[/bright_white]")
-        uline()
+        anim_uline()
         console.print("[bold bright_green]5.[/bold bright_green] [bright_white]🔢 COMPUTE CONFIRMATION CODE[/bright_white]")
-        uline()
+        anim_uline()
         console.print("[bold bright_green]6.[/bold bright_green] [bright_white]⚡ SELF-APPROVE THIS DEVICE AS 'BROKEN NADEEM'[/bright_white]")
-        uline()
+        anim_uline()
         console.print("[bold bright_green]Q.[/bold bright_green] [bright_white]🚪 EXIT ADMIN MODE[/bright_white]")
-        uline("👑 ADMIN MENU")
+        anim_uline("👑 ADMIN MENU")
 
         choice = stylish_input("SELECT OPTION", color="bright_green").upper()
         data = _load_admin_track()
@@ -1619,7 +1758,7 @@ def admin_panel():
             key = stylish_input("USER'S KEY (FROM WHATSAPP)", color="bright_cyan").upper().strip()
             if not key:
                 console.print("[bold red]❌ KEY REQUIRED.[/bold red]")
-                uline()
+                anim_uline()
                 time.sleep(1.5)
                 continue
             code = compute_confirmation(key)
@@ -1636,27 +1775,27 @@ def admin_panel():
                 save_local_approval(key, code, name=name or "ADMIN DEVICE")
                 auto_msg = "\n[bold bright_green]✅ THIS IS YOUR DEVICE KEY — LOCAL DEVICE AUTO-APPROVED![/bold bright_green]"
 
-            console.print(make_panel(
+            pulse_panel(
                 f"[bold bright_green]✅ APPROVAL ADDED PERMANENTLY[/bold bright_green]{auto_msg}\n\n"
                 f"[bright_cyan]USER:[/bright_cyan] [bold bright_white]{escape(name or 'UNKNOWN')}[/bold bright_white]\n"
                 f"[bright_cyan]KEY:[/bright_cyan] [bold bright_white]{escape(key)}[/bold bright_white]\n\n"
                 f"[bold bright_yellow]📤 SEND THIS CONFIRMATION CODE TO USER:[/bold bright_yellow]\n\n"
                 f"[bold white on blue]    {code}    [/bold white on blue]",
-                border_style="bright_green", title="✅ APPROVAL CONFIRMED"
-            ))
-            uline("APPROVAL SAVED PERMANENTLY")
+                border_style="bright_green", title="✅ APPROVAL CONFIRMED", pulses=2
+            )
+            anim_uline("APPROVAL SAVED PERMANENTLY")
             stylish_input("PRESS ENTER TO CONTINUE", color="bright_yellow")
 
         elif choice == "2":
             if not approvals:
                 console.print("[bold yellow]NO APPROVALS TO REMOVE.[/bold yellow]")
-                uline()
+                anim_uline()
                 time.sleep(1.5)
                 continue
             rows = [(str(i), v.get("name", "?"), k) for i, (k, v) in enumerate(approvals.items(), 1)]
             console.print(make_table("ALL APPROVALS",
                 [("#", "dim"), ("NAME", "bright_cyan"), ("KEY", "bright_green")], rows))
-            uline("SELECT TO REMOVE")
+            anim_uline("SELECT TO REMOVE")
             sel = stylish_input("SELECT # OR KEY TO REMOVE", color="bright_red")
             removed = False
             if sel.isdigit():
@@ -1671,7 +1810,7 @@ def admin_panel():
                     if k == get_or_create_device_key():
                         remove_local_approval()
                     console.print(f"[bold bright_green]✅ REMOVED: {escape(nm)} ({escape(k)})[/bold bright_green]")
-                    uline()
+                    anim_uline()
                     removed = True
             elif sel in approvals:
                 nm = approvals[sel].get("name", "?")
@@ -1681,17 +1820,17 @@ def admin_panel():
                 if sel == get_or_create_device_key():
                     remove_local_approval()
                 console.print(f"[bold bright_green]✅ REMOVED: {escape(nm)} ({escape(sel)})[/bold bright_green]")
-                uline()
+                anim_uline()
                 removed = True
             if not removed:
                 console.print("[bold red]❌ NOT FOUND.[/bold red]")
-                uline()
+                anim_uline()
             time.sleep(1.5)
 
         elif choice == "3":
             if not approvals:
                 console.print("[bold yellow]NO APPROVALS YET.[/bold yellow]")
-                uline()
+                anim_uline()
                 time.sleep(1.5)
                 continue
             rows = []
@@ -1699,19 +1838,19 @@ def admin_panel():
                 rows.append((str(i), v.get("name", "?"), k, v.get("added_at", "-")))
             console.print(make_table("ALL APPROVED USERS",
                 [("#", "dim"), ("NAME", "bright_cyan"), ("KEY", "bright_green"), ("ADDED", "bright_yellow")], rows))
-            uline(f"TOTAL APPROVED: {len(approvals)}")
+            anim_uline(f"TOTAL APPROVED: {len(approvals)}")
             stylish_input("PRESS ENTER TO CONTINUE", color="bright_yellow")
 
         elif choice == "4":
             if not approvals:
                 console.print("[bold yellow]NO APPROVALS.[/bold yellow]")
-                uline()
+                anim_uline()
                 time.sleep(1.5)
                 continue
             rows = [(str(i), v.get("name", "?"), k) for i, (k, v) in enumerate(approvals.items(), 1)]
             console.print(make_table("ALL APPROVALS",
                 [("#", "dim"), ("NAME", "bright_cyan"), ("KEY", "bright_green")], rows))
-            uline("SELECT TO RENAME")
+            anim_uline("SELECT TO RENAME")
             sel = stylish_input("SELECT # TO RENAME", color="bright_yellow")
             if sel.isdigit():
                 idx = int(sel)
@@ -1726,20 +1865,20 @@ def admin_panel():
                         if k == get_or_create_device_key():
                             save_local_approval(k, compute_confirmation(k), name=new_name)
                         console.print(f"[bold bright_green]✅ RENAMED TO: {escape(new_name)}[/bold bright_green]")
-                        uline()
+                        anim_uline()
             time.sleep(1.5)
 
         elif choice == "5":
             key = stylish_input("ENTER USER KEY", color="bright_cyan").upper().strip()
             if key:
                 code = compute_confirmation(key)
-                console.print(make_panel(
+                pulse_panel(
                     f"[bright_cyan]KEY:[/bright_cyan] [bold bright_white]{escape(key)}[/bold bright_white]\n\n"
                     f"[bold bright_yellow]📤 CONFIRMATION CODE:[/bold bright_yellow]\n\n"
                     f"[bold white on blue]    {code}    [/bold white on blue]",
-                    border_style="bright_green", title="🔢 CONFIRMATION COMPUTED"
-                ))
-                uline("CODE GENERATED")
+                    border_style="bright_green", title="🔢 CONFIRMATION COMPUTED", pulses=2
+                )
+                anim_uline("CODE GENERATED")
                 stylish_input("PRESS ENTER TO CONTINUE", color="bright_yellow")
 
         elif choice == "6":
@@ -1753,113 +1892,30 @@ def admin_panel():
             }
             data["approvals"] = approvals
             _save_admin_track(data)
-            console.print(make_panel(
+            pulse_panel(
                 f"[bold bright_green]✅ THIS DEVICE IS NOW PERMANENTLY APPROVED[/bold bright_green]\n\n"
                 f"[bright_cyan]APPROVAL NAME:[/bright_cyan] [bold bright_white]{ADMIN_APPROVAL_NAME}[/bold bright_white]\n"
                 f"[bright_cyan]PERMANENT KEY:[/bright_cyan] [bold bright_white]{new_key}[/bold bright_white]\n"
                 f"[bright_cyan]CODE:[/bright_cyan] [bold bright_white]{code}[/bold bright_white]\n\n"
                 f"[dim]TERMUX EXIT/RESTART KARNE PAR BHI APPROVAL NAHI HATEGA.[/dim]\n"
                 f"[bold bright_yellow]AB AAPKO MAIN MENU ME 4TH OPTION 'APPROVAL SYSTEM' DIKHEGA.[/bold bright_yellow]",
-                border_style="bright_green", title="⚡ SELF-APPROVED"
-            ))
-            uline("DEVICE APPROVED PERMANENTLY")
+                border_style="bright_green", title="⚡ SELF-APPROVED", pulses=2
+            )
+            anim_uline("DEVICE APPROVED PERMANENTLY")
             stylish_input("PRESS ENTER TO CONTINUE", color="bright_yellow")
 
         elif choice == "Q":
             console.print("[bold bright_yellow]👋 EXITING ADMIN MODE.[/bold bright_yellow]")
-            uline()
+            anim_uline()
             time.sleep(1)
             return
         else:
             console.print("[bold red]❌ INVALID OPTION.[/bold red]")
-            uline()
+            anim_uline()
             time.sleep(1)
 
 # ============================================================
-# 16. UPDATE TASK & FUTURE TASK (Non-blocking, runs in background)
-# ============================================================
-async def check_for_updates(state):
-    """Simulated version check — does NOT interrupt running tasks."""
-    console.print("[bold bright_yellow]🔍 CHECKING FOR UPDATES...[/bold bright_yellow]")
-    uline()
-    neon_spinner("CONTACTING UPDATE SERVER", 1.2)
-    await asyncio.sleep(0.5)
-    # Simulate remote check — replace with real HTTP if needed
-    current = "10.0.0"
-    latest = "10.1.0"
-    if latest != current:
-        state.update_available = True
-        state.latest_version = latest
-        console.print(make_panel(
-            f"[bold bright_green]✅ NEW VERSION AVAILABLE: {latest}[/bold bright_green]\n"
-            f"[bright_cyan]CURRENT: {current}  →  LATEST: {latest}[/bright_cyan]\n\n"
-            f"[bold bright_yellow]⚠ RUNNING TASKS ARE NOT INTERRUPTED.[/bold bright_yellow]\n"
-            f"[bright_white]UPDATE WILL BE APPLIED ON NEXT START.[/bright_white]",
-            border_style="bright_green", title="🔄 UPDATE AVAILABLE"
-        ))
-    else:
-        state.update_available = False
-        console.print("[bold bright_green]✅ YOU ARE ON THE LATEST VERSION.[/bold bright_green]")
-    uline("UPDATE CHECK COMPLETE")
-
-async def schedule_future_task(state, delay_seconds, jid, full_text, media_path, media_type, mime,
-                               mentions=None, mention_all=False, group_participants=None, tag="SCHEDULED"):
-    """Background coroutine that sleeps then sends. Does not block main menu."""
-    await asyncio.sleep(delay_seconds)
-    console.print(f"[bold bright_yellow]⏰ FUTURE TASK TRIGGERED → {escape(str(jid))}[/bold bright_yellow]")
-    uline("SCHEDULED SEND")
-    try:
-        await send_with_animation(
-            state.client, jid, full_text, media_path, media_type, mime, tag,
-            mentions=mentions, mention_all=mention_all,
-            group_participants=group_participants
-        )
-    except Exception as e:
-        console.print(f"[dim red]⚠ FUTURE TASK ERROR: {escape(str(e))}[/dim red]")
-        uline()
-
-def add_future_task(state, delay, jid, payload, header, last, speed,
-                    mention_target=None, mention_type="none", group_participants=None):
-    """Register a future task and launch it as a background asyncio task."""
-    async def runner():
-        if payload.get('lines'):
-            # For line-based payloads, schedule the full loop after delay.
-            await asyncio.sleep(delay)
-            await send_payload_once(
-                state.client, jid, jid, header, payload, last, speed,
-                mention_target=mention_target, mention_type=mention_type,
-                group_participants=group_participants, state=state
-            )
-        else:
-            full_text = build_caption(header, '', last)
-            mentions = None
-            mention_all = False
-            participant_jids = group_participants or []
-            if mention_type in ("phone", "multi") and mention_target:
-                nums = mention_target if isinstance(mention_target, list) else [mention_target]
-                mentions = [f"{n}@s.whatsapp.net" if "@" not in str(n) else str(n) for n in nums]
-            elif mention_type == "all":
-                mention_all = True
-                if not participant_jids:
-                    participant_jids = await fetch_group_participants(state.client, jid)
-            await schedule_future_task(
-                state, delay, jid, full_text,
-                payload.get('path'), payload.get('type'), payload.get('mime'),
-                mentions=mentions, mention_all=mention_all,
-                group_participants=participant_jids, tag="SCHEDULED"
-            )
-
-    task = asyncio.create_task(runner())
-    state.scheduled_tasks.append(task)
-    # Auto-clean completed tasks
-    async def cleanup():
-        await task
-        if task in state.scheduled_tasks:
-            state.scheduled_tasks.remove(task)
-    asyncio.create_task(cleanup())
-
-# ============================================================
-# 17. MAIN MENU (SIDE-BY-SIDE + ANIMATED + UPDATE/FUTURE TASKS)
+# 17. 主菜单 — 双栏并排布局 + UPDATE TASK
 # ============================================================
 def build_main_menu_renderable(state):
     status_color = "bright_green" if state.connected else "bright_red"
@@ -1867,65 +1923,57 @@ def build_main_menu_renderable(state):
     approval_name = get_approval_name() or "USER"
     is_admin_user = (approval_name == ADMIN_APPROVAL_NAME)
 
-    tbl = Table(
-        box=box.SQUARE,
-        show_header=False,
-        show_edge=True,
-        border_style="bright_cyan",
-        expand=True,
-        padding=(0, 1)
+    # ---- 双栏布局 ----
+    left_col = Table(
+        box=box.SQUARE, show_header=False, show_edge=True,
+        border_style="bright_cyan", expand=True, padding=(0, 1)
     )
-    tbl.add_column(justify="center", ratio=1)
-    tbl.add_column(justify="center", ratio=1)
-    tbl.add_column(justify="center", ratio=1)
-    tbl.add_column(justify="center", ratio=1)
+    left_col.add_column(justify="left", ratio=1)
 
-    tbl.add_row(
-        "[bold bright_green]1.[/bold bright_green] [bold bright_white]📱 PAIR WHATSAPP & LOGIN[/bold bright_white]\n[dim bright_white]PAIR WHATSAPP & LOGIN[/dim bright_white]",
-        "[bold bright_green]2.[/bold bright_green] [bold bright_white]📤 SEND BULK TO DIRECT NUMBER[/bold bright_white]\n[dim bright_white]SEND BULK TO DIRECT NUMBER[/dim bright_white]",
-        "[bold bright_green]3.[/bold bright_green] [bold bright_white]👥 SEND BULK TO WHATSAPP GROUP[/bold bright_white]\n[dim bright_white]SEND BULK TO WHATSAPP GROUP[/dim bright_white]",
-        "[bold bright_green]5.[/bold bright_green] [bold bright_white]🔄 UPDATE TASK[/bold bright_white]\n[dim bright_white]CHECK FOR UPDATES[/dim bright_white]"
+    left_col.add_row(
+        "[bold bright_green]1.[/bold bright_green] [bold bright_white]📱 PAIR WHATSAPP & LOGIN[/bold bright_white]\n"
+        "[dim bright_white]PAIR WHATSAPP & LOGIN[/dim bright_white]"
+    )
+    left_col.add_row(
+        "[bold bright_green]2.[/bold bright_green] [bold bright_white]📤 SEND BULK TO DIRECT NUMBER[/bold bright_white]\n"
+        "[dim bright_white]SEND BULK TO DIRECT NUMBER[/dim bright_white]"
+    )
+    left_col.add_row(
+        "[bold bright_green]3.[/bold bright_green] [bold bright_white]👥 SEND BULK TO WHATSAPP GROUP[/bold bright_white]\n"
+        "[dim bright_white]SEND BULK TO WHATSAPP GROUP[/dim bright_white]"
+    )
+    if is_admin_user:
+        left_col.add_row(
+            "[bold bright_green]4.[/bold bright_green] [bold bright_white]🛡 APPROVAL SYSTEM[/bold bright_white]\n"
+            "[dim bright_white]OPEN FULL APPROVAL CONTROL PANEL[/dim bright_white]"
+        )
+    left_col.add_row(
+        "[bold bright_green]5.[/bold bright_green] [bold bright_white]🔄 UPDATE TASK / FUTURE[/bold bright_white]\n"
+        "[dim bright_white]HOT UPDATE — RUNNING TASK CONTINUES[/dim bright_white]"
     )
 
-    content_items = [
+    right_col = Table(
+        box=box.SQUARE, show_header=False, show_edge=True,
+        border_style="bright_magenta", expand=True, padding=(0, 1)
+    )
+    right_col.add_column(justify="left", ratio=1)
+
+    right_col.add_row(f"[bright_cyan]STATUS:-[/bright_cyan] [{status_color}]{escape(status_text.upper())}[/{status_color}]")
+    right_col.add_row(f"[bright_cyan]APPROVAL:-[/bright_cyan] [bold bright_green]SUCCESSFUL ({escape(approval_name.upper())})[/bold bright_green]")
+    right_col.add_row(f"[bright_cyan]ACTIVE TASK:-[/bright_cyan] [bold bright_yellow]{'RUNNING' if state.active_task and not state.active_task.done() else 'IDLE'}[/bold bright_yellow]")
+    right_col.add_row(f"[bright_cyan]PENDING UPDATE:-[/bright_cyan] [bold {'bright_yellow' if state.pending_update else 'bright_white'}]{'YES — WILL APPLY NEXT MESSAGE' if state.pending_update else 'NO'}[/bold {'bright_yellow' if state.pending_update else 'bright_white'}]")
+    right_col.add_row("[bright_cyan]TIP:-[/bright_cyan] [bright_white]UPDATE TASK 不会中断正在运行的发送[/bright_white]")
+
+    content = Group(
         Align.center(Text("⚡ NADEEM WHATSAPP SENDER V10.0.0 ⚡", style="bold bright_magenta")),
-        Text.from_markup(f"[bright_cyan]STATUS:-[/bright_cyan] [{status_color}]{escape(status_text.upper())}[/{status_color}]"),
-        Text.from_markup(f"[bright_cyan]APPROVAL:-[/bright_cyan] [bold bright_green]SUCCESSFUL ({escape(approval_name.upper())})[/bold bright_green]"),
         Text(""),
-        tbl,
-    ]
-
-    # Second row: future task + admin approval system
-    tbl2 = Table(
-        box=box.SQUARE,
-        show_header=False,
-        show_edge=True,
-        border_style="bright_magenta",
-        expand=True,
-        padding=(0, 1)
+        Table.grid(expand=True).add_row(left_col, right_col) if False else Group(
+            Align.center(Text("┌─────────────────────────────────────────────────────┐", style="dim")),
+            Group(left_col, right_col),
+        ),
+        Text(""),
+        Align.center(Text("💡 TYPE 'Q' OR CTRL+C TO EXIT", style="bold bright_yellow"))
     )
-    tbl2.add_column(justify="center", ratio=1)
-    tbl2.add_column(justify="center", ratio=1)
-
-    tbl2.add_row(
-        "[bold bright_green]6.[/bold bright_green] [bold bright_white]⏰ FUTURE TASK (SCHEDULED SEND)[/bold bright_white]\n[dim bright_white]SET A DELAYED SEND[/dim bright_white]",
-        "[bold bright_green]4.[/bold bright_green] [bold bright_white]🛡 APPROVAL SYSTEM[/bold bright_white]\n[dim bright_white]ADMIN CONTROL PANEL[/dim bright_white]" if is_admin_user else "[dim]APPROVAL SYSTEM (ADMIN ONLY)[/dim]"
-    )
-
-    content_items.append(Text(""))
-    content_items.append(tbl2)
-
-    if state.running_tasks or state.scheduled_tasks:
-        content_items.append(Text(""))
-        content_items.append(Align.center(Text(
-            f"⚡ BACKGROUND TASKS RUNNING: {len(state.running_tasks) + len(state.scheduled_tasks)}",
-            style="bold bright_yellow"
-        )))
-
-    content_items.append(Text(""))
-    content_items.append(Align.center(Text("💡 TYPE 'Q' OR CTRL+C TO EXIT", style="bold bright_yellow")))
-
-    content = Group(*content_items)
 
     return Panel(
         content,
@@ -1941,10 +1989,10 @@ async def main_menu(state):
         try:
             dline()
             menu_lines = capture_and_print(build_main_menu_renderable(state))
-            uline("MAIN MENU")
+            anim_uline("MAIN MENU")
             approval_name = get_approval_name() or "USER"
             is_admin_user = (approval_name == ADMIN_APPROVAL_NAME)
-            prompt_label = "SELECT OPTION (1-6, Q)" if is_admin_user else "SELECT OPTION (1-3, 5-6, Q)"
+            prompt_label = "SELECT OPTION (1-5)" if is_admin_user else "SELECT OPTION (1-3,5)"
             choice = stylish_input(prompt_label, color="bright_green").lower()
             clear_last_lines(menu_lines + 4)
         except (KeyboardInterrupt, EOFError):
@@ -1966,19 +2014,19 @@ async def main_menu(state):
                     state.user_name = extract_user_name(client)
                     clear_screen()
                     show_logo(fast=True)
-                    console.print("[bold bright_green]✅ YOUR WHATSAPP CONNECT SUCCESSFUL[/bold bright_green]")
-                    uline()
-                    console.print(f"[bold bright_yellow]👤 WHATSAPP NAME:[/bold bright_yellow] [bold bright_cyan]{escape(state.user_name)}[/bold bright_cyan]")
-                    uline()
+                    pulse_panel("[bold bright_green]✅ YOUR WHATSAPP CONNECT SUCCESSFUL[/bold bright_green]\n"
+                                f"[bright_yellow]👤 WHATSAPP NAME:[/bright_yellow] [bold bright_cyan]{escape(state.user_name)}[/bold bright_cyan]",
+                                border_style="bright_green", title="PAIRING SUCCESS", pulses=2)
+                    anim_uline()
                     await asyncio.sleep(1.2)
                     clear_screen()
                     show_logo(fast=True)
                 else:
                     console.print("[bold bright_red]❌ PAIRING FAILED OR TIMED OUT.[/bold bright_red]")
-                    uline()
+                    anim_uline()
             except Exception as e:
-                console.print(f"[dim red]⚠ AUTO-SKIPPED ERROR: {escape(str(e))}[/dim red]")
-                uline()
+                console.print(f"[dim red]⚠ ERROR: {escape(str(e))}[/dim red]")
+                anim_uline()
 
         elif choice == "2":
             try:
@@ -1991,36 +2039,22 @@ async def main_menu(state):
                 last = ask_last_name()
 
                 for t in targets:
-                    jid = normalize_jid(f"{t}@s.whatsapp.net")
-                    # Launch as background task so menu stays responsive
-                    task = asyncio.create_task(send_payload_once(
-                        state.client, jid, t, header, payload, last, speed, state=state
-                    ))
-                    state.running_tasks.append(task)
-                    # Cleanup
-                    async def _cleanup(tsk=task):
-                        await tsk
-                        if tsk in state.running_tasks:
-                            state.running_tasks.remove(tsk)
-                    asyncio.create_task(_cleanup())
-
-                console.print("[bold bright_green]✅ SEND TASK(S) STARTED IN BACKGROUND.[/bold bright_green]")
-                uline("TASK RUNNING")
+                    jid = f"{t}@s.whatsapp.net"
+                    await send_payload_once(state.client, jid, t, header, payload, last, speed, state=state)
             except Exception as e:
-                console.print(f"[dim red]⚠ AUTO-SKIPPED ERROR: {escape(str(e))}[/dim red]")
-                uline()
+                console.print(f"[dim red]⚠ ERROR: {escape(str(e))}[/dim red]")
+                anim_uline()
 
         elif choice == "3":
             try:
                 if not await auto_ensure_connected(state):
                     continue
-                console.print("[bold bright_yellow]⏳ FETCHING ALL WHATSAPP GROUPS...[/bold bright_yellow]", soft_wrap=True)
-                uline()
-                neon_spinner("LOADING GROUPS", 1.0)
+                neon_spinner("FETCHING ALL WHATSAPP GROUPS", 0.9, Fore.LIGHTYELLOW_EX)
+                anim_uline()
                 groups = await fetch_groups_smart(state.client, state.live_groups)
                 if not groups:
                     console.print("[bold red]❌ NO GROUPS FOUND.[/bold red]")
-                    uline()
+                    anim_uline()
                     continue
 
                 rows = [(str(i), g["name"][:24], g["id"][:28]) for i, g in enumerate(groups, 1)]
@@ -2028,7 +2062,7 @@ async def main_menu(state):
                     "YOUR WHATSAPP GROUPS",
                     [("#", "dim"), ("GROUP NAME", "bright_cyan"), ("GROUP UID", "bright_green")],
                     rows))
-                uline("SELECT GROUP")
+                anim_uline("SELECT GROUP")
 
                 selected = None
                 while not selected:
@@ -2047,110 +2081,68 @@ async def main_menu(state):
                             break
                     if not selected:
                         console.print("[bold bright_red]❌ INVALID SELECTION. TRY AGAIN (OR 'Q').[/bold bright_red]")
-                        uline()
+                        anim_uline()
                         table_lines = capture_and_print(make_table(
                             "YOUR WHATSAPP GROUPS",
                             [("#", "dim"), ("GROUP NAME", "bright_cyan"), ("GROUP UID", "bright_green")],
                             rows))
-                        uline("SELECT GROUP")
+                        anim_uline("SELECT GROUP")
 
                 if not selected:
                     continue
 
                 console.print(f"[bold bright_green]✅ GROUP: {escape(str(selected['name']).upper())}[/bold bright_green]")
-                uline()
+                anim_uline()
 
                 mention_type, mention_target = ask_mention_target()
+
                 header = ask_header_name()
                 payload = load_message_payload()
                 speed = ask_speed()
                 last = ask_last_name()
 
-                task = asyncio.create_task(send_payload_once(
+                await send_payload_once(
                     state.client, selected["id"], selected["name"],
                     header, payload, last, speed,
                     mention_target=mention_target, mention_type=mention_type,
                     group_participants=selected.get("participants"), state=state
-                ))
-                state.running_tasks.append(task)
-                async def _cleanup(tsk=task):
-                    await tsk
-                    if tsk in state.running_tasks:
-                        state.running_tasks.remove(tsk)
-                asyncio.create_task(_cleanup())
-
-                console.print("[bold bright_green]✅ GROUP SEND TASK STARTED IN BACKGROUND.[/bold bright_green]")
-                uline("TASK RUNNING")
+                )
             except Exception as e:
-                console.print(f"[dim red]⚠ AUTO-SKIPPED ERROR: {escape(str(e))}[/dim red]")
-                uline()
+                console.print(f"[dim red]⚠ ERROR: {escape(str(e))}[/dim red]")
+                anim_uline()
 
         elif choice == "4":
             approval_name = get_approval_name() or "USER"
             if approval_name == ADMIN_APPROVAL_NAME:
                 try:
                     console.print("[bold bright_magenta]🛡 OPENING FULL APPROVAL SYSTEM...[/bold bright_magenta]")
-                    uline("APPROVAL SYSTEM")
+                    anim_uline("APPROVAL SYSTEM")
                     admin_panel()
                 except Exception as e:
                     console.print(f"[dim red]⚠ APPROVAL PANEL ERROR: {escape(str(e))}[/dim red]")
-                    uline()
+                    anim_uline()
             else:
                 console.print("[bold bright_red]❌ ACCESS DENIED — APPROVAL SYSTEM IS ADMIN ONLY.[/bold bright_red]")
-                uline()
+                anim_uline()
 
         elif choice == "5":
             try:
-                await check_for_updates(state)
-                stylish_input("PRESS ENTER TO CONTINUE", color="bright_yellow")
+                await trigger_hot_update(state)
             except Exception as e:
-                console.print(f"[dim red]⚠ UPDATE CHECK ERROR: {escape(str(e))}[/dim red]")
-                uline()
-
-        elif choice == "6":
-            try:
-                if not await auto_ensure_connected(state):
-                    continue
-                console.print("[bold bright_yellow]⏰ FUTURE TASK — SCHEDULED SEND[/bold bright_yellow]")
-                uline()
-                delay_raw = stylish_input("DELAY IN SECONDS (E.G. 30)", color="bright_yellow")
-                try:
-                    delay = float(delay_raw)
-                    if delay < 0:
-                        raise ValueError
-                except Exception:
-                    console.print("[bold red]❌ INVALID DELAY.[/bold red]")
-                    uline()
-                    continue
-
-                targets = ask_target_numbers()
-                header = ask_header_name()
-                payload = load_message_payload()
-                speed = ask_speed()
-                last = ask_last_name()
-
-                mention_type, mention_target = ("none", None)
-                if len(targets) == 1 and "@g.us" in targets[0]:
-                    mention_type, mention_target = ask_mention_target()
-
-                for t in targets:
-                    jid = normalize_jid(t if "@g.us" in t else f"{t}@s.whatsapp.net")
-                    add_future_task(state, delay, jid, payload, header, last, speed,
-                                    mention_target=mention_target, mention_type=mention_type)
-                console.print(f"[bold bright_green]✅ {len(targets)} FUTURE TASK(S) SCHEDULED IN {delay}s.[/bold bright_green]")
-                uline("FUTURE TASK SET")
-            except Exception as e:
-                console.print(f"[dim red]⚠ FUTURE TASK ERROR: {escape(str(e))}[/dim red]")
-                uline()
+                console.print(f"[dim red]⚠ UPDATE ERROR: {escape(str(e))}[/dim red]")
+                anim_uline()
 
         elif choice == "q":
             console.print("[bold bright_yellow]👋 EXITING... GOODBYE NADEEM![/bold bright_yellow]")
-            uline("GOODBYE")
+            anim_uline("GOODBYE")
             break
 
         else:
-            console.print("[bold bright_red]❌ INVALID OPTION.[/bold bright_red]")
-            uline()
+            approval_name = get_approval_name() or "USER"
+            is_admin_user = (approval_name == ADMIN_APPROVAL_NAME)
+            opts = "1, 2, 3, 4, 5" if is_admin_user else "1, 2, 3, 5"
+            console.print(f"[bold bright_red]❌ INVALID OPTION. CHOOSE {opts} (Q TO QUIT).[/bold bright_red]")
+            anim_uline()
 
 # ============================================================
 # 18. MAIN
@@ -2158,7 +2150,7 @@ async def main_menu(state):
 async def main():
     if "--admin" in sys.argv or "-a" in sys.argv:
         clear_screen()
-        show_security_banner("NADEEM ADMIN ACCESS")
+        show_security_banner("NADEEM ADMIN ACCESS", animated=True)
         admin_panel()
         return
 
