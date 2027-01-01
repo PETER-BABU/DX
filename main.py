@@ -1,135 +1,177 @@
 
-import phonenumbers
-from phonenumbers import geocoder, carrier, timezone
 import os
-import re
 from datetime import datetime
+import phonenumbers
+from phonenumbers import (
+    geocoder,
+    carrier,
+    timezone,
+    PhoneNumberType
+)
 
 R = "\033[1;31m"
 G = "\033[1;32m"
 Y = "\033[1;33m"
-B = "\033[1;34m"
 C = "\033[1;36m"
-W = "\033[1;37m"
 M = "\033[1;35m"
+W = "\033[1;37m"
 N = "\033[0m"
 
-def banner():
+def clear():
     os.system("clear")
+
+def banner():
+    clear()
     print(C + """
 ╔══════════════════════════════════════╗
 ║                                      ║
-║       BROKEN NADEEM                  ║
-║          PHONE INFO PRO              ║
+║          BROKEN NADEEM               ║
+║           PHONE INFO PRO             ║
 ║                                      ║
-║       ADVANCED NUMBER ANALYZER       ║
+║          VERSION 2.0                 ║
+║         NUMBER ANALYZER              ║
 ║                                      ║
 ╚══════════════════════════════════════╝
 """ + N)
 
 def line():
-    print(B + "━" * 42 + N)
+    print(M + "━" * 42 + N)
 
 def show(label, value):
     print(f"{W}{label:<19}{N}: {C}{value}{N}")
 
-def analyze_number():
+def get_type(number):
+    types = {
+        PhoneNumberType.MOBILE: "MOBILE",
+        PhoneNumberType.FIXED_LINE: "LANDLINE",
+        PhoneNumberType.FIXED_LINE_OR_MOBILE: "FIXED/MOBILE",
+        PhoneNumberType.TOLL_FREE: "TOLL FREE",
+        PhoneNumberType.PREMIUM_RATE: "PREMIUM RATE",
+        PhoneNumberType.SHARED_COST: "SHARED COST",
+        PhoneNumberType.VOIP: "VOIP",
+        PhoneNumberType.PERSONAL_NUMBER: "PERSONAL",
+        PhoneNumberType.PAGER: "PAGER",
+        PhoneNumberType.UAN: "UAN",
+        PhoneNumberType.VOICEMAIL: "VOICEMAIL"
+    }
+    return types.get(phonenumbers.number_type(number), "UNKNOWN")
+
+def analyze():
     banner()
 
-    print(Y + "[+] ENTER PHONE NUMBER WITH COUNTRY CODE" + N)
-    print(Y + "[+] Example: +919876543210" + N)
+    print(Y + "ENTER NUMBER WITH COUNTRY CODE")
+    print("Example: +919876543210" + N)
     line()
 
-    number = input(G + "📱 TARGET NUMBER: " + N).strip()
+    raw = input(G + "TARGET NUMBER: " + N).strip()
 
     try:
-        parsed = phonenumbers.parse(number, None)
+        number = phonenumbers.parse(raw, None)
 
-        if not phonenumbers.is_possible_number(parsed):
-            print(R + "\n[!] Invalid or impossible number." + N)
+        if not phonenumbers.is_possible_number(number):
+            print(R + "\nINVALID NUMBER FORMAT!" + N)
             return
 
-        valid = phonenumbers.is_valid_number(parsed)
+        valid = phonenumbers.is_valid_number(number)
+
+        international = phonenumbers.format_number(
+            number,
+            phonenumbers.PhoneNumberFormat.INTERNATIONAL
+        )
+
+        national = phonenumbers.format_number(
+            number,
+            phonenumbers.PhoneNumberFormat.NATIONAL
+        )
+
+        region = geocoder.description_for_number(
+            number, "en"
+        ) or "UNAVAILABLE"
+
+        operator = carrier.name_for_number(
+            number, "en"
+        ) or "UNAVAILABLE"
+
+        zones = timezone.time_zones_for_number(number)
+        zone = ", ".join(zones) if zones else "UNAVAILABLE"
+
+        number_type = get_type(number)
+
+        data = [
+            ("International", international),
+            ("National Format", national),
+            ("Country Code", "+" + str(number.country_code)),
+            ("Country/Region", region),
+            ("Valid Number", "YES" if valid else "NOT CONFIRMED"),
+            ("Possible Number", "YES"),
+            ("Number Type", number_type),
+            ("Carrier Metadata", operator),
+            ("Timezone", zone),
+            ("Extension", number.extension or "NONE")
+        ]
 
         banner()
-        print(G + "          NUMBER ANALYSIS REPORT" + N)
+        print(G + "         NUMBER ANALYSIS REPORT" + N)
         line()
 
-        show("Phone Number", phonenumbers.format_number(
-            parsed, phonenumbers.PhoneNumberFormat.INTERNATIONAL
-        ))
-
-        show("Country Code", "+" + str(parsed.country_code))
-        show("National No.", str(parsed.national_number))
-        show("Valid Number", "YES" if valid else "NOT CONFIRMED")
-        show("Possible", "YES")
-        show("Country", geocoder.description_for_number(
-            parsed, "en"
-        ) or "Unavailable")
-
-        show("Carrier Metadata", carrier.name_for_number(
-            parsed, "en"
-        ) or "Unavailable")
-
-        zones = timezone.time_zones_for_number(parsed)
-        show("Timezone", ", ".join(zones) if zones else "Unavailable")
-
-        show("Number Type", str(
-            phonenumbers.number_type(parsed)
-        ))
+        for label, value in data:
+            show(label, value)
 
         line()
 
-        print(Y + "\n[!] PRIVACY INFORMATION" + N)
-        print(W + "Owner name       : Not publicly verified")
-        print("Father name      : Not available")
-        print("Aadhaar links    : Not accessible")
-        print("Private address  : Not available")
-        print("Personal email   : Not available" + N)
+        print(Y + "\nPRIVACY & VERIFICATION" + N)
 
-        report = f"""
-BROKEN NADEEM PHONE INFO PRO
-Generated: {datetime.now()}
+        show("Registered Owner", "NOT VERIFIED")
+        show("Father Name", "NOT AVAILABLE")
+        show("Aadhaar Links", "NOT ACCESSIBLE")
+        show("Home Address", "NOT VERIFIED")
+        show("Personal Email", "NOT VERIFIED")
 
-Number: {phonenumbers.format_number(
-    parsed, phonenumbers.PhoneNumberFormat.INTERNATIONAL
-)}
-Country Code: +{parsed.country_code}
-Country: {geocoder.description_for_number(parsed, 'en')}
-Carrier Metadata: {carrier.name_for_number(parsed, 'en')}
-Timezone: {', '.join(zones)}
-Valid: {valid}
+        print()
+        print(Y + "IMPORTANT INFORMATION" + N)
+        print(W + "Country/region is numbering metadata.")
+        print("Timezone is not live device location.")
+        print("Carrier metadata may be outdated.")
+        print("Owner identity is not established." + N)
 
-Private owner information was not retrieved.
-"""
+        report = [
+            "BROKEN NADEEM PHONE INFO PRO V2",
+            "Generated: " + datetime.now().isoformat(),
+            "",
+            *[f"{k}: {v}" for k, v in data],
+            "",
+            "Owner identity: NOT VERIFIED",
+            "Private information: NOT ACCESSED"
+        ]
 
         with open("phone_report.txt", "w", encoding="utf-8") as f:
-            f.write(report)
+            f.write("\n".join(report))
 
-        print(G + "\n[✓] REPORT SAVED: phone_report.txt" + N)
+        print(G + "\n[+] REPORT SAVED SUCCESSFULLY" + N)
+        print(C + "FILE: phone_report.txt" + N)
 
     except phonenumbers.NumberParseException as e:
-        print(R + f"\n[!] Number error: {e}" + N)
+        print(R + f"\nNUMBER ERROR: {e}" + N)
 
-    input(Y + "\nPress ENTER to continue..." + N)
+    input(Y + "\nPRESS ENTER TO CONTINUE..." + N)
 
 def main():
     while True:
         banner()
-        print(G + "[1] PHONE NUMBER ANALYZER")
+
+        print(G + "[1] ANALYZE PHONE NUMBER")
         print("[2] EXIT" + N)
         line()
 
         choice = input(Y + "SELECT OPTION: " + N)
 
         if choice == "1":
-            analyze_number()
+            analyze()
         elif choice == "2":
-            print(G + "\nGOODBYE!" + N)
             break
         else:
-            print(R + "Invalid option!" + N)
-            input("Press ENTER...")
+            print(R + "INVALID OPTION!" + N)
+            input("ENTER TO CONTINUE...")
 
 if __name__ == "__main__":
     main()
